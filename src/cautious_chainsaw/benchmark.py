@@ -7,6 +7,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+LLAMA_M_SIZES = (128, 512, 2048)
+LLAMA_WEIGHT_SHAPES = ((2048, 2048), (512, 2048), (8192, 2048), (2048, 8192))
+
 
 def _cuda_device(device: str, dtype: str = "bf16") -> Any:
     import torch
@@ -82,13 +85,8 @@ def _event_ms_with_setup(setup: Any, fn: Any, warmup: int, repeats: int, device:
 
 def benchmark_matmul(
     backend: str = "bf16",
-    m_sizes: Sequence[int] = (128, 512, 2048),
-    weight_shapes: Sequence[tuple[int, int]] = (
-        (2048, 2048),
-        (512, 2048),
-        (8192, 2048),
-        (2048, 8192),
-    ),
+    m_sizes: Sequence[int] = LLAMA_M_SIZES,
+    weight_shapes: Sequence[tuple[int, int]] = LLAMA_WEIGHT_SHAPES,
     device: str = "cuda",
     warmup: int = 10,
     repeats: int = 100,
@@ -134,6 +132,61 @@ def benchmark_matmul(
             )
     _write_csv(records, output)
     return records
+
+
+def compare_int4_matmul(output: Path | None) -> None:
+    """Compare paired BF16 and W4 operations."""
+    import torch
+
+    from .matmul import int4_matmul
+    from .packing import pack_int4
+    from .quantization import quantize_int4
+
+    dev = _cuda_device("cuda:0", "bf16")
+    generator = torch.Generator(device=dev).manual_seed(17)
+    warmup, repeats = 10, 100
+    records = []
+    for n, k in LLAMA_WEIGHT_SHAPES:
+        w = torch.randn((n, k), device=dev, dtype=torch.bfloat16, generator=generator)
+        q, scales, _, k_pad = quantize_int4(w.half())
+        packed = pack_int4(q)
+        del q
+
+        for m in LLAMA_M_SIZES:
+            x = torch.randn((m, k), device=dev, dtype=w.dtype, generator=generator)
+            y = torch.empty((m, n), device=dev, dtype=x.dtype)
+
+            def dense():
+                return torch.mm(x, w.T, out=y)
+
+            def int4():
+                return int4_matmul(x, packed, scales, k, k_pad, output=y)
+
+            methods = [("bf16", dense), ("int4", int4)]
+            # Initialize cuBLAS and finish Triton compilation/autotuning before either timer.
+            dense()
+            int4()
+            torch.cuda.synchronize(dev)
+            if len(records) % 2:
+                methods.reverse()
+            latency = {name: _event_ms(fn, warmup, repeats, dev) for name, fn in methods}
+            records.append(
+                {
+                    "m": m,
+                    "n": n,
+                    "k": k,
+                    "bf16_ms": latency["bf16"],
+                    "int4_ms": latency["int4"],
+                    "speedup": latency["bf16"] / latency["int4"],
+                    "bf16_weight_bytes": w.nbytes,
+                    "packed_bytes": packed.nbytes,
+                    "scale_bytes": scales.nbytes,
+                    "weight_compression": w.nbytes / (packed.nbytes + scales.nbytes),
+                    "warmup": warmup,
+                    "repeats": repeats,
+                }
+            )
+    _write_csv(records, output)
 
 
 def benchmark_model(

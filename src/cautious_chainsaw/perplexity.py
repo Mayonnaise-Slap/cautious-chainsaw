@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 import torch
@@ -20,6 +21,7 @@ def evaluate_perplexity(
     device: str | torch.device = "cuda",
     max_tokens: int | None = None,
     max_windows: int | None = None,
+    warmup_forward: bool = False,
     output: str | Path | None = None,
     dataset_name: str = "Salesforce/wikitext",
     dataset_config: str = "wikitext-2-raw-v1",
@@ -62,6 +64,12 @@ def evaluate_perplexity(
     previous_end = 0
     windows = 0
 
+    if warmup_forward:
+        with torch.inference_mode():
+            model(input_ids=token_ids[:, :max_length].to(target_device), use_cache=False)
+    if target_device.type == "cuda":
+        torch.cuda.synchronize(target_device)
+    started = perf_counter()
     with torch.inference_mode():
         for start in range(0, total_tokens, stride):
             if max_windows is not None and windows >= max_windows:
@@ -92,6 +100,9 @@ def evaluate_perplexity(
             if end == total_tokens:
                 break
 
+    if target_device.type == "cuda":
+        torch.cuda.synchronize(target_device)
+    elapsed = perf_counter() - started
     if scored_tokens == 0:
         raise ValueError("no tokens were scored; increase max_length or max_tokens")
     mean_nll = nll_sum / scored_tokens
@@ -104,6 +115,8 @@ def evaluate_perplexity(
         "mean_nll": mean_nll,
         "token_count": scored_tokens,
         "input_token_count": total_tokens,
+        "scoring_seconds": elapsed,
+        "scored_tokens_per_second": scored_tokens / elapsed,
         "window_count": windows,
         "max_length": max_length,
         "stride": stride,
