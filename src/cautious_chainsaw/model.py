@@ -19,10 +19,10 @@ def load_model(
     Hugging Face's standard cache environment variables (HF_HOME,
     HF_HUB_CACHE, TRANSFORMERS_CACHE) are respected by ``from_pretrained``.
     """
-    if quantized:
-        raise NotImplementedError("INT4 model quantization is not implemented yet.")
-    if dtype not in {"bf16", "fp16"}:
-        raise ValueError("dtype must be either 'bf16' or 'fp16'.")
+    if dtype not in {"bf16", "fp16", "int4"}:
+        raise ValueError("dtype must be either 'bf16' or 'fp16' or 'int4'.")
+    if quantized and not device.startswith("cuda"):
+        raise ValueError("INT4 quantization requires a CUDA device.")
 
     try:
         import torch
@@ -56,4 +56,17 @@ def load_model(
     )
     model.to(device)
     model.eval()
+
+    if quantized:
+        from .layer import QuantizedLinear
+
+        with torch.inference_mode():
+            for layer in model.model.layers:
+                for name in ["q_proj", "k_proj", "v_proj", "o_proj"]:
+                    old = getattr(layer.self_attn, name)
+                    setattr(layer.self_attn, name, QuantizedLinear.from_linear(old))
+
+                for name in ["gate_proj", "up_proj", "down_proj"]:
+                    old = getattr(layer.mlp, name)
+                    setattr(layer.mlp, name, QuantizedLinear.from_linear(old))
     return model, tokenizer

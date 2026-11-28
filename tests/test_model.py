@@ -9,9 +9,9 @@ from cautious_chainsaw.model import DEFAULT_MODEL_ID
 from cautious_chainsaw.model import load_model as load_hf_model
 
 
-def test_quantized_loader_is_explicitly_unimplemented():
-    with pytest.raises(NotImplementedError, match="INT4"):
-        load_hf_model(quantized=True)
+def test_quantized_loader_rejects_cpu_before_downloading():
+    with pytest.raises(ValueError, match="INT4.*CUDA"):
+        load_hf_model(quantized=True, device="cpu")
 
 
 def test_loader_returns_model_and_tokenizer(monkeypatch):
@@ -140,10 +140,19 @@ def test_loader_does_not_retry_other_tokenizer_errors(monkeypatch):
     os.environ.get("RUN_HF_INTEGRATION") != "1",
     reason="Set RUN_HF_INTEGRATION=1 to load the Hugging Face model.",
 )
-def test_hf_model_benchmark_fp16_smoke():
+@pytest.mark.parametrize("quantized", [False, True], ids=["dense", "int4"])
+def test_hf_model_benchmark_fp16_smoke(quantized):
     from cautious_chainsaw.benchmark import benchmark_model
 
-    model, tokenizer = load_hf_model(dtype="fp16")
+    model, tokenizer = load_hf_model(dtype="fp16", quantized=quantized)
+    if quantized:
+        from cautious_chainsaw.layer import QuantizedLinear
+
+        for layer in model.model.layers:
+            for name in ("q_proj", "k_proj", "v_proj", "o_proj"):
+                assert isinstance(getattr(layer.self_attn, name), QuantizedLinear)
+            for name in ("gate_proj", "up_proj", "down_proj"):
+                assert isinstance(getattr(layer.mlp, name), QuantizedLinear)
     records = benchmark_model(
         model,
         tokenizer,

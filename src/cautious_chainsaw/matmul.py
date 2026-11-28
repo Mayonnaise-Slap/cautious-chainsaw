@@ -316,11 +316,8 @@ def int4_matmul(
         k,
         k_pad,
         group_size,
-        bias is not None,
-        use_native_bf16,
-
-        num_warps=DEFAULT_NUM_WARPS,
-        num_stages=2,
+        HAS_BIAS=bias is not None,
+        USE_NATIVE_BF16=use_native_bf16,
     )
 
     return output

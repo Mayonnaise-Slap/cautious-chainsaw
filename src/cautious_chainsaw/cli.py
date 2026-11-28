@@ -100,6 +100,16 @@ def bench_matmul(
     _print_records(records)
 
 
+@app.command("bench-int4")
+def bench_int4(output: Path = Path("results/matmul-int4.csv"), resume: bool = False) -> None:
+    """Compare BF16 and packed INT4 weights on the same activations."""
+    from .benchmark import compare_int4_matmul
+
+    with _artifact_output(output, resume) as temporary:
+        if temporary is not None:
+            compare_int4_matmul(temporary)
+
+
 @app.command("bench-model")
 def bench_model(
     backend: Annotated[str, typer.Option(help="Model dtype: bf16 or fp16.")] = "bf16",
@@ -115,10 +125,13 @@ def bench_model(
         bool,
         typer.Option(help="Reuse a nonempty result at this path; the path identifies the run."),
     ] = False,
+    quantized: bool = False,
 ) -> None:
     """Measure model prefill and autoregressive decode latency."""
     if backend not in {"bf16", "fp16"}:
         raise typer.BadParameter("backend must be bf16 or fp16.")
+    if quantized and backend != "bf16":
+        raise typer.BadParameter("INT4 weights require BF16 activations.")
     try:
         with _artifact_output(output, resume) as temporary:
             if temporary is None:
@@ -126,7 +139,9 @@ def bench_model(
             from cautious_chainsaw.benchmark import benchmark_model
             from cautious_chainsaw.model import load_model
 
-            model, tokenizer = load_model(model_id=model_id, device=device, dtype=backend)
+            model, tokenizer = load_model(
+                model_id=model_id, device=device, dtype=backend, quantized=quantized
+            )
             records = benchmark_model(
                 model,
                 tokenizer,
@@ -163,12 +178,16 @@ def perplexity_command(
         bool,
         typer.Option(help="Reuse a nonempty result at this path; the path identifies the run."),
     ] = False,
+    quantized: bool = False,
+    warmup: bool = False,
 ) -> None:
     """Evaluate a model on WikiText-2 test data."""
     if backend not in {"bf16", "fp16"}:
         raise typer.BadParameter("backend must be bf16 or fp16.")
     if stride >= max_length:
         raise typer.BadParameter("stride must be smaller than max_length.")
+    if quantized and backend != "bf16":
+        raise typer.BadParameter("INT4 weights require BF16 activations.")
     try:
         with _artifact_output(output, resume) as temporary:
             if temporary is None:
@@ -176,7 +195,9 @@ def perplexity_command(
             from cautious_chainsaw.model import load_model
             from cautious_chainsaw.perplexity import evaluate_perplexity
 
-            model, tokenizer = load_model(model_id=model_id, device=device, dtype=backend)
+            model, tokenizer = load_model(
+                model_id=model_id, device=device, dtype=backend, quantized=quantized
+            )
             result = evaluate_perplexity(
                 model,
                 tokenizer,
@@ -185,6 +206,7 @@ def perplexity_command(
                 device=device,
                 max_tokens=max_tokens,
                 max_windows=max_windows,
+                warmup_forward=warmup,
                 output=temporary,
             )
     except (ValueError, RuntimeError, NotImplementedError) as exc:
