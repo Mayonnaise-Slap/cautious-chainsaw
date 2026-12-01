@@ -2,6 +2,49 @@
 
 Квантизация весов Llama-3.2-1B-Instruct в INT4 и сравнение с исходной моделью BF16 на **NVIDIA GeForce RTX 5060**. В прогоне 28 ноября 2026 года веса квантизованных линейных слоёв с учётом масштабов заняли в **3,88 раза меньше памяти**. На этой карте реализация INT4 работала медленнее BF16 во всех измеренных размерах, а перплексия на WikiText-2 выросла с **12,37 до 16,12**. [Модель на Hugging Face](https://huggingface.co/unsloth/Llama-3.2-1B-Instruct)
 
+## Сборка и запуск в Docker Compose
+
+Для экспериментов нужен хост Linux x86-64 с Docker Compose 2.30 или новее, драйвером NVIDIA с поддержкой CUDA 12.8 и настроенным NVIDIA Container Toolkit. Для BF16 и INT4 нужна видеокарта с нативной поддержкой BF16 (compute capability 8.0 или выше). Образ собирается по `Dockerfile` и устанавливает зависимости из `uv.lock`. [Настройка NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+
+Из корня репозитория выполните:
+
+```bash
+mkdir -p results
+export CHAINSAW_UID="$(id -u)" CHAINSAW_GID="$(id -g)"
+docker compose build
+docker compose run --rm chainsaw doctor
+docker compose run --rm chainsaw smoke
+```
+
+`doctor` показывает состояние CUDA и поддержку BF16. `smoke` проверяет небольшое умножение на GPU. Compose сохраняет результаты и кэши Hugging Face и Triton в `results/`. При первом запуске с моделью скачиваются веса и токенизатор, а `perplexity` также скачивает WikiText-2.
+
+## Команды CLI
+
+В контейнере команды запускаются как `docker compose run --rm chainsaw <команда>`. Для локального запуска установите окружение через `uv sync --locked` и используйте `uv run chainsaw <команда>`. Для справки добавьте `--help` после команды.
+
+| Команда | Что делает |
+|---|---|
+| `doctor` | Показывает состояние окружения без загрузки модели. |
+| `smoke` | Проверяет небольшое умножение на CUDA в BF16. Для FP16 укажите `--backend fp16`. |
+| `bench-matmul` | Замеряет умножение с плотными весами в BF16 или FP16 (`--backend`). Для своего набора размеров повторите `--m` и `--weight-shape N,K`. Число прогревов и замеров задают `--warmup` и `--repeats`. Результат сохраняется в CSV. |
+| `bench-int4` | Квантизует FP16-веса, упаковывает их в `uint8` и сравнивает BF16 и INT4 на одних BF16-активациях. Использует первую видимую GPU, четыре формы весов Llama и 128, 512 и 2048 токенов. CSV содержит время обоих вариантов, объём весов и масштабов и коэффициент сжатия. |
+| `bench-model` | Измеряет скорость prefill и decode для промптов на 128, 512 и 2048 токенов. По умолчанию загружает `unsloth/Llama-3.2-1B-Instruct` в BF16. Флаг `--quantized` заменяет проекции в блоках Llama на `QuantizedLinear` с INT4-весами и BF16-активациями. Для изменения длины генерации используйте `--decode-tokens`. Результат сохраняется в CSV. |
+| `perplexity` | Считает PPL, время и токены в секунду на тестовой выборке WikiText-2. Для INT4 передайте `--quantized`. По умолчанию длина окна 1024 токена, шаг 512. Для сокращённого прогона можно задать `--max-tokens` или `--max-windows`. Результат сохраняется в JSON. |
+
+Чтобы воспроизвести парное сравнение из задания, запустите:
+
+```bash
+docker compose run --rm chainsaw bench-int4 --output results/matmul.csv
+docker compose run --rm chainsaw bench-model --output results/model-bf16.csv
+docker compose run --rm chainsaw bench-model --quantized --output results/model-int4.csv
+docker compose run --rm chainsaw perplexity --warmup --output results/perplexity-bf16.json
+docker compose run --rm chainsaw perplexity --warmup --quantized --output results/perplexity-int4.json
+```
+
+`--warmup` у `perplexity` выполняет один прямой проход до замера. Для всех команд, сохраняющих результаты, `--resume` пропускает прогон, если указанный через `--output` файл уже существует и непустой. При изменении параметров используйте другой путь или запускайте без `--resume`.
+
+Эти команды покрывают все пять этапов задания. Квантизация, упаковка и INT4-умножение выполняются внутри `bench-int4`. Для отдельной работы со своей матрицей доступны функции `quantize_int4`, `pack_int4` и `int4_matmul` в Python. Для проверки численной корректности цепочки на небольшой матрице запустите в локальном GPU-окружении `uv run pytest tests/test_int4_matmul.py -m gpu`.
+
 ## Как устроена квантизация
 
 1. **Квантизация.** Triton-ядро делит каждую строку матрицы весов `W[N, K]` на группы по 128 соседних значений. Для каждой группы оно вычисляет масштаб `s = max(abs(w)) / 7` в FP32 и сохраняет его в FP16. Для нулевой группы берётся `s = 1`. Каждый вес преобразуется по формуле `q = clip(round(w / s), −8, 7)`. Неполная последняя группа дополняется нулями. Ядро принимает FP16 и BF16. [Код квантизации](src/cautious_chainsaw/quantization.py)

@@ -1,0 +1,10 @@
+services:
+  chainsaw:
+    build: .
+    image: cautious-chainsaw
+    gpus: all
+    user: "${CHAINSAW_UID:-1000}:${CHAINSAW_GID:-1000}"
+    environment:
+      HOME: /app/results
+    volumes:
+      - ./results:/app/results
