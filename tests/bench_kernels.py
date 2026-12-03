@@ -1,10 +1,11 @@
+import pandas as pd
 import torch
 import triton
 import triton.testing
-import pandas as pd
 
 from cautious_chainsaw.matmul import int4_matmul
 from cautious_chainsaw.packing import pack_int4
+from cautious_chainsaw.quantization import quantize_int4
 
 
 def benchmark(fn, warmup=100, rep=500):

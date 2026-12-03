@@ -1,9 +1,9 @@
 import torch
 import torch.nn as nn
 
-from matmul import DEFAULT_GROUP_SIZE, int4_matmul
-from packing import pack_int4
-from quantization import quantize_int4
+from .matmul import DEFAULT_GROUP_SIZE, int4_matmul
+from .packing import pack_int4
+from .quantization import quantize_int4
 
 
 class QuantizedLinear(nn.Module):

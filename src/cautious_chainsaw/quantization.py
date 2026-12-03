@@ -1,9 +1,8 @@
 import torch
 import triton
-import triton as tr
 import triton.language as tl
 
-from matmul import DEFAULT_GROUP_SIZE
+from .matmul import DEFAULT_GROUP_SIZE
 
 
 @triton.jit
